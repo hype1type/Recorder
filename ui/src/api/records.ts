@@ -45,6 +45,11 @@ export function recordMoveToDone(id: string): Promise<RecordItem> {
   return invoke('record_move_to_done', { id })
 }
 
+/** 撤销拖拽完成：用拖拽前快照精确还原记录。 */
+export function recordRestore(record: RecordItem): Promise<RecordItem> {
+  return invoke('record_restore', { record })
+}
+
 /** 返回 `data:image/jpeg;base64,...`；无图返回 null。 */
 export function failureImageGet(record: RecordItem): Promise<string | null> {
   return invoke('failure_image_get', { record })
@@ -52,4 +57,9 @@ export function failureImageGet(record: RecordItem): Promise<string | null> {
 
 export function recordExport(id: string, baseDir: string): Promise<ExportResult> {
   return invoke('record_export', { id, baseDir })
+}
+
+/** 将记录导出为 Excel（.xlsx，记录汇总 + 送测明细），返回实际保存路径。 */
+export function recordExportExcel(ids: string[], outPath: string): Promise<string> {
+  return invoke('record_export_excel', { ids, outPath })
 }

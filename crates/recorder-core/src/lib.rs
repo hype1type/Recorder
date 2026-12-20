@@ -6,6 +6,7 @@
 
 pub mod email;
 pub mod errors;
+pub mod excel;
 pub mod export;
 pub mod filename;
 pub mod model;

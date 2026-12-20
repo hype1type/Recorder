@@ -30,6 +30,7 @@ cd ui; npm install --ignore-scripts; cd ..
 
 | 文档 | 内容 |
 |---|---|
+| `CHANGELOG.md` | **更新说明**：本次新增功能、界面优化、兼容性与验证记录 |
 | `AGENTS.md` | **AI / 新人入口规则**：红线、分层、IPC 约定、数据安全、测试门、扩展点、自查清单 |
 | `docs/architecture.md` | 架构、模块职责、全部 IPC 命令表、窗口与会话、构建与运行机制 |
 | `docs/data-format.md` | `memory.json` / `email_history.json` / `fail_img/` / `logs/` 字段说明与兼容性约定 |

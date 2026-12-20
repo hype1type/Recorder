@@ -6,7 +6,7 @@
  * → 下方两栏清单（左「进行中」可拖到右栏，右「已完成」带时间范围快捷入口）。
  * 所有业务都走 store 与 api/*，本文件只做布局与交互绑定。
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -15,6 +15,7 @@ import * as sysApi from './api/system'
 import * as recApi from './api/records'
 import * as snipperApi from './api/snipper'
 import { useAppStore } from './stores/app'
+import { useUiSettingsStore } from './stores/settings'
 import {
   DEFAULT_PROJECTS,
   OTHER,
@@ -22,12 +23,19 @@ import {
   STATUS_FAILED,
   SUMMARY_RANGES,
   basenameOf,
+  cloneRecord,
   effectiveTestName,
   formIsFilled,
   groupRecordsByProject,
+  hasAbnormalLab,
+  hasPendingLab,
   isProgressComplete,
   pendingLabsOf,
   progressText,
+  recentProjectsOf,
+  recordMatchesFilter,
+  type QuickFilter,
+  type RecordFilter,
 } from './ui/format'
 import { PAGE_TITLES, type AppPage } from './ui/nav'
 import { addDaysStr, todayStr } from './ui/date'
@@ -40,8 +48,10 @@ import FailureDialog from './components/FailureDialog.vue'
 import LabDialog from './components/LabDialog.vue'
 import PendingPage from './pages/PendingPage.vue'
 import SummaryPage from './pages/SummaryPage.vue'
+import SettingsPage from './pages/SettingsPage.vue'
 
 const store = useAppStore()
+const uiSettings = useUiSettingsStore()
 
 const today = todayStr()
 const f = reactive({
@@ -60,7 +70,8 @@ const f = reactive({
   date: today,
 })
 
-const collapsed = ref(false)
+const drawerOpen = ref(false)
+const saving = ref(false)
 const hint = ref('')
 let hintTimer: ReturnType<typeof setTimeout> | null = null
 function showHint(text: string): void {
@@ -70,6 +81,109 @@ function showHint(text: string): void {
     hint.value = ''
   }, 2500)
 }
+function openDrawer(): void {
+  closeCtx()
+  closeProjectCtx()
+  doneCal.value = null
+  calOpen.value = null
+  drawerOpen.value = true
+}
+function closeDrawer(): void {
+  calOpen.value = null
+  closeProjectCtx()
+  drawerOpen.value = false
+}
+
+// ---------- 主界面搜索 / 快捷筛选（方案 2） ----------
+const FILTER_ALL = '__all__'
+const searchInput = ref<HTMLInputElement | null>(null)
+const keyword = ref('')
+const filterProject = ref(FILTER_ALL)
+const filterStatus = ref(FILTER_ALL)
+const quickFilter = ref<QuickFilter>('all')
+const filterPayload = computed<RecordFilter>(() => ({
+  keyword: keyword.value,
+  project: filterProject.value === FILTER_ALL ? '' : filterProject.value,
+  status: filterStatus.value === FILTER_ALL ? '' : filterStatus.value,
+  quick: quickFilter.value,
+}))
+const hasFilter = computed(
+  () =>
+    !!keyword.value.trim() ||
+    filterProject.value !== FILTER_ALL ||
+    filterStatus.value !== FILTER_ALL ||
+    quickFilter.value !== 'all',
+)
+const filteredProgress = computed(() =>
+  store.panel.progress.filter((r) => recordMatchesFilter(r, filterPayload.value)),
+)
+const filteredDone = computed(() =>
+  store.panel.done.filter((r) => recordMatchesFilter(r, filterPayload.value)),
+)
+const filteredTotal = computed(() => filteredProgress.value.length + filteredDone.value.length)
+const allPanelRecords = computed(() => [...store.panel.progress, ...store.panel.done])
+const projectFilterOptions = computed(() => {
+  const seen = new Set<string>()
+  for (const r of allPanelRecords.value) {
+    const p = (r.project || '').trim()
+    if (p) seen.add(p)
+  }
+  return [...seen].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+})
+interface QuickFilterItem {
+  key: QuickFilter
+  label: string
+  count: number
+  title: string
+}
+const quickFilters = computed<QuickFilterItem[]>(() => {
+  const rows = allPanelRecords.value
+  return [
+    { key: 'all', label: '全部', count: rows.length, title: '显示全部记录' },
+    {
+      key: 'pending',
+      label: '待完成送测',
+      count: rows.filter((r) => hasPendingLab(r)).length,
+      title: '存在尚未完成的送测项',
+    },
+    {
+      key: 'abnormal',
+      label: '送测异常',
+      count: rows.filter((r) => hasAbnormalLab(r)).length,
+      title: '送测结果中存在异常项',
+    },
+    {
+      key: 'failed',
+      label: '失效',
+      count: rows.filter((r) => r.status === STATUS_FAILED).length,
+      title: '状态为失效的记录',
+    },
+    {
+      key: 'manual',
+      label: '手动完成',
+      count: rows.filter((r) => !!r.manually_completed).length,
+      title: '拖到已完成 / 手动标记完成的记录',
+    },
+  ]
+})
+function clearFilters(): void {
+  keyword.value = ''
+  filterProject.value = FILTER_ALL
+  filterStatus.value = FILTER_ALL
+  quickFilter.value = 'all'
+}
+function focusSearch(): void {
+  searchInput.value?.focus()
+  searchInput.value?.select()
+}
+async function openProjectFromSidebar(name: string): Promise<void> {
+  filterProject.value = filterProject.value === name ? FILTER_ALL : name
+  if (page.value !== 'main') setPage('main')
+  await nextTick()
+  focusSearch()
+}
+const recentProjects = computed(() => recentProjectsOf(store.records, 4))
+const dataReady = computed(() => !!store.bootstrap)
 
 // ---------- 侧边栏多页面外壳 ----------
 const page = ref<AppPage>('main')
@@ -90,6 +204,8 @@ function setPage(next: AppPage): void {
   closeCtx()
   closeProjectCtx()
   doneCal.value = null
+  calOpen.value = null
+  drawerOpen.value = false
   page.value = next
   if (next === 'main') {
     void store.refresh().catch((e) => console.error('refresh main failed', e))
@@ -102,6 +218,21 @@ function onKeydown(e: KeyboardEvent): void {
   if (e.ctrlKey && e.key === '\\') {
     e.preventDefault()
     toggleMini()
+    return
+  }
+  if (e.ctrlKey && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault()
+    if (drawerOpen.value) closeDrawer()
+    if (page.value !== 'main') setPage('main')
+    void nextTick(() => focusSearch())
+    return
+  }
+  if (e.key === 'Escape') {
+    if (ctx.value) closeCtx()
+    else if (projectCtx.value) closeProjectCtx()
+    else if (calOpen.value) calOpen.value = null
+    else if (doneCal.value) doneCal.value = null
+    else if (drawerOpen.value) closeDrawer()
   }
 }
 async function onPageChanged(): Promise<void> {
@@ -318,17 +449,69 @@ async function onLabSaved(payload: { labName: string; requirement: string; date:
 }
 
 async function addToProgress(): Promise<void> {
-  if (!filled.value) return
-  await recApi.formUpsert(buildForm())
-  await store.refresh()
-  showHint('已添加到进行中')
+  if (!filled.value || saving.value) return
+  saving.value = true
+  try {
+    await recApi.formUpsert(buildForm())
+    await store.refresh()
+    drawerOpen.value = false
+    showHint('已添加到进行中')
+  } catch (e) {
+    await ElMessageBox.alert(String(e), '添加失败', { type: 'error' })
+  } finally {
+    saving.value = false
+  }
 }
 
 // ---------- 右侧面板：方案 B 项目分组 + 送测明细展开 ----------
-const progressGroups = computed(() => groupRecordsByProject(store.panel.progress))
-const doneGroups = computed(() => groupRecordsByProject(store.panel.done))
-const collapsedGroups = reactive<Record<string, boolean>>({})
-const expandedDetails = reactive<Record<string, boolean>>({})
+const progressGroups = computed(() => groupRecordsByProject(filteredProgress.value))
+const doneGroups = computed(() => groupRecordsByProject(filteredDone.value))
+
+// 折叠 / 明细展开 / 已完成分组展开状态持久化（记住用户上次的界面状态）
+const UI_STORAGE_KEYS = {
+  collapsed: 'recorder.ui.collapsedGroups.v1',
+  expanded: 'recorder.ui.expandedDetails.v1',
+  expandedDone: 'recorder.ui.expandedDoneGroups.v1',
+} as const
+function loadStoredFlags(key: string): Record<string, boolean> {
+  const out: Record<string, boolean> = {}
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return out
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === true) out[k] = true
+    }
+  } catch {
+    // 损坏或不可用的本地存储按空状态处理
+  }
+  return out
+}
+function saveStoredFlags(key: string, value: Record<string, boolean>): void {
+  try {
+    const slim: Record<string, boolean> = {}
+    for (const [k, v] of Object.entries(value)) if (v) slim[k] = true
+    localStorage.setItem(key, JSON.stringify(slim))
+  } catch {
+    // 忽略本地存储不可用
+  }
+}
+const collapsedGroups = reactive<Record<string, boolean>>(loadStoredFlags(UI_STORAGE_KEYS.collapsed))
+const expandedDetails = reactive<Record<string, boolean>>(loadStoredFlags(UI_STORAGE_KEYS.expanded))
+const expandedDone = reactive<Record<string, boolean>>(loadStoredFlags(UI_STORAGE_KEYS.expandedDone))
+watch(collapsedGroups, (v) => saveStoredFlags(UI_STORAGE_KEYS.collapsed, v), { deep: true })
+watch(expandedDetails, (v) => saveStoredFlags(UI_STORAGE_KEYS.expanded, v), { deep: true })
+watch(expandedDone, (v) => saveStoredFlags(UI_STORAGE_KEYS.expandedDone, v), { deep: true })
+
+const DONE_GROUP_LIMIT = 6
+function shownDoneRecords(g: { project: string; records: RecordItem[] }): RecordItem[] {
+  if (expandedDone[g.project]) return g.records
+  return g.records.slice(0, DONE_GROUP_LIMIT)
+}
+function toggleDoneExpand(project: string): void {
+  expandedDone[project] = !expandedDone[project]
+}
 
 function groupKey(kind: 'progress' | 'done', project: string): string {
   return `${kind}:${project}`
@@ -459,24 +642,76 @@ async function pickDoneDate(id: string, d: string): Promise<void> {
   }
 }
 
-// 拖拽进行中 → 已完成
+// 拖拽进行中 → 已完成（带明确投放提示与撤销）
 const dragId = ref<string | null>(null)
 const dragOverDone = ref(false)
+const dragRecordLabel = computed(() => {
+  const r = dragId.value ? store.records.find((x) => x.id === dragId.value) : null
+  if (!r) return '这条记录'
+  return r.display_name || r.part_no || '这条记录'
+})
+type UndoState = {
+  message: string
+  original: RecordItem
+  timer: ReturnType<typeof setTimeout>
+}
+const undoState = ref<UndoState | null>(null)
+function clearUndo(): void {
+  if (undoState.value) clearTimeout(undoState.value.timer)
+  undoState.value = null
+}
 function onDragStart(e: DragEvent, record: RecordItem): void {
   dragId.value = record.id
+  dragOverDone.value = false
+  closeCtx()
+  closeProjectCtx()
   e.dataTransfer?.setData('text/plain', record.id)
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+}
+function onDragEnd(): void {
+  dragOverDone.value = false
+  dragId.value = null
 }
 async function onDropDone(e: DragEvent): Promise<void> {
   dragOverDone.value = false
   const id = dragId.value || e.dataTransfer?.getData('text/plain') || ''
   dragId.value = null
   if (!id) return
+  const source =
+    store.records.find((r) => r.id === id) ||
+    store.panel.progress.find((r) => r.id === id) ||
+    null
+  const original = source ? cloneRecord(source) : null
   try {
     await recApi.recordMoveToDone(id)
     await store.refresh()
+    if (original) {
+      clearUndo()
+      const timer = setTimeout(() => {
+        if (undoState.value?.timer === timer) undoState.value = null
+      }, 6000)
+      undoState.value = {
+        message: `已将「${original.display_name || original.part_no || '记录'}」标记为已完成`,
+        original,
+        timer,
+      }
+    } else {
+      showHint('已标记为已完成')
+    }
   } catch (err) {
     await ElMessageBox.alert(String(err), '操作失败', { type: 'error' })
+  }
+}
+async function undoMoveDone(): Promise<void> {
+  const s = undoState.value
+  if (!s) return
+  clearUndo()
+  try {
+    await recApi.recordRestore(s.original)
+    await store.refresh()
+    showHint('已撤销完成操作')
+  } catch (e) {
+    await ElMessageBox.alert(String(e), '撤销失败', { type: 'error' })
   }
 }
 
@@ -505,6 +740,7 @@ onMounted(async () => {
         const text = (ev.payload?.text ?? '').trim()
         if (text) {
           f.partNo = text
+          drawerOpen.value = true
           showHint(`已识别：${text}`)
         } else {
           showHint('未识别到文字，请重新框选')
@@ -520,6 +756,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocDown)
   window.removeEventListener('keydown', onKeydown)
   if (hintTimer) clearTimeout(hintTimer)
+  clearUndo()
   for (const fn of unlisten) fn()
   unlisten = []
 })
@@ -532,7 +769,6 @@ onBeforeUnmount(() => {
       breadcrumb-root="每日工作记录"
       :breadcrumb-page="pageName"
       title-testid="tb-page"
-      subtitle="测试记录 · 送测跟踪 · 汇总统计"
       @toggle-sidebar="toggleMini"
     />
 
@@ -542,8 +778,13 @@ onBeforeUnmount(() => {
         :mini="mini"
         :progress-count="store.panel.progress.length"
         :pending-count="pendingCount"
+        :recent-projects="recentProjects"
+        :active-project="page === 'main' && filterProject !== FILTER_ALL ? filterProject : ''"
+        :record-count="store.records.length"
+        :data-ready="dataReady"
         @navigate="setPage"
         @toggle="toggleMini"
+        @open-project="openProjectFromSidebar"
       />
 
       <main class="main-area">
@@ -551,7 +792,7 @@ onBeforeUnmount(() => {
         <section v-show="page === 'main'" class="page-pane" data-page="main">
           <div class="page-head">
             <h1 class="page-title">主界面</h1>
-            <span class="page-sub">快速录入 · 进行中 / 已完成一览</span>
+            <span class="page-sub">搜索筛选 · 记录管理与状态跟踪</span>
             <span class="sp"></span>
             <span class="date-chip">
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round">
@@ -563,9 +804,72 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="app-root">
-      <!-- 顶部横向录入卡 -->
-      <section class="mb-top card" :class="{ collapsed }" data-testid="record-form">
-        <div v-show="!collapsed" class="mb-line mb-line1">
+      <!-- 顶部筛选条（方案 2）：搜索 + 项目/状态筛选 + 快捷筛选 + 新增记录 -->
+      <section class="filter-bar card" data-testid="filter-bar">
+        <div class="fb-search">
+          <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+            <circle cx="6" cy="6" r="4.2" />
+            <path d="m9.2 9.2 3.1 3.1" />
+          </svg>
+          <input
+            ref="searchInput"
+            v-model="keyword"
+            class="fb-input"
+            type="text"
+            placeholder="搜索项目 / 件号 / 测试名 / 项目号 / 送测信息…"
+            data-testid="search-input"
+          />
+          <button v-if="keyword" type="button" class="fb-clear" title="清空搜索" @click="keyword = ''">×</button>
+          <kbd class="fb-kbd">Ctrl K</kbd>
+        </div>
+        <el-select v-model="filterProject" class="fb-select" style="width: 120px" data-testid="filter-project">
+          <el-option label="全部项目" :value="FILTER_ALL" />
+          <el-option v-for="p in projectFilterOptions" :key="p" :label="p" :value="p" />
+        </el-select>
+        <el-select v-model="filterStatus" class="fb-select" style="width: 110px" data-testid="filter-status">
+          <el-option label="全部状态" :value="FILTER_ALL" />
+          <el-option :label="STATUS_ACTIVE" :value="STATUS_ACTIVE" />
+          <el-option :label="STATUS_FAILED" :value="STATUS_FAILED" />
+        </el-select>
+        <span class="sp"></span>
+        <span v-if="hasFilter" class="fb-result" data-testid="filter-result">筛选出 {{ filteredTotal }} 条</span>
+        <button v-if="hasFilter" type="button" class="c-btn sm soft" data-testid="filter-clear" @click="clearFilters">
+          重置筛选
+        </button>
+        <button type="button" class="c-btn primary add-record-btn" data-testid="open-add" @click="openDrawer">
+          ＋ 新增记录
+        </button>
+      </section>
+      <div class="quick-row" data-testid="quick-filters">
+        <button
+          v-for="q in quickFilters"
+          :key="q.key"
+          type="button"
+          class="qf-chip"
+          :class="[q.key, { on: quickFilter === q.key }]"
+          :title="q.title"
+          :data-testid="'quick-' + q.key"
+          @click="quickFilter = quickFilter === q.key ? 'all' : q.key"
+        >
+          <span class="qf-label">{{ q.label }}</span>
+          <span class="qf-count">{{ q.count }}</span>
+        </button>
+        <span class="qr-tip">按真实状态字段统计 · Ctrl+K 聚焦搜索</span>
+      </div>
+
+      <!-- 新增记录抽屉（方案 1）：保留原录入卡全部字段与能力 -->
+      <div v-show="drawerOpen" class="drawer-mask" data-testid="drawer-mask" @click="closeDrawer"></div>
+      <aside v-show="drawerOpen" class="rec-drawer" data-testid="record-form" aria-label="新增记录">
+        <div class="dr-head">
+          <div class="dr-head-copy">
+            <h2>新增记录</h2>
+            <p>带 * 为必填项；修改样品类型、进度或日期会自动保存到进行中</p>
+          </div>
+          <button type="button" class="dr-close" title="关闭（Esc）" data-testid="drawer-close-btn" @click="closeDrawer">×</button>
+        </div>
+        <div class="dr-body">
+          <div class="dr-sec-title">基本信息</div>
+          <div class="mb-line mb-line1">
           <div class="mb-field">
             <label>项目</label>
             <div class="proj-wrap" @contextmenu.prevent="openProjectCtx">
@@ -641,7 +945,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-show="!collapsed" class="mb-line mb-line2">
+        <div class="dr-sec-title">状态与进度</div>
+          <div class="mb-line mb-line2">
           <div class="mb-field">
             <label>日期</label>
             <div class="date-anchor">
@@ -732,43 +1037,32 @@ onBeforeUnmount(() => {
               {{ progressText(f) }}
             </span>
           </div>
+          </div>
+        </div>
 
-          <span class="tb-spacer"></span>
+        <div class="dr-foot">
           <span class="hint-inline" :class="{ show: !!hint }" data-testid="hint">{{ hint }}</span>
+          <span class="tb-spacer"></span>
+          <button type="button" class="c-btn sm" data-testid="drawer-cancel" @click="closeDrawer">关闭</button>
           <button
             type="button"
-            class="primary-btn add-btn"
-            :disabled="!filled"
+            class="c-btn primary add-btn"
+            :class="{ loading: saving }"
+            :disabled="!filled || saving"
             data-testid="add-progress"
             @click="addToProgress"
           >
-            ＋ 添加到进行中
+            <span v-if="saving" class="btn-spin"></span>{{ saving ? '添加中…' : '＋ 添加到进行中' }}
           </button>
         </div>
-
-        <div v-show="collapsed" class="mb-collapsed-bar">
-          <span class="h-bar"></span>
-          <span class="mb-title">每日工作记录</span>
-          <span class="mb-sub">录入区已折叠，点击右侧 − 展开</span>
-        </div>
-
-        <button
-          type="button"
-          class="collapse-btn"
-          data-testid="collapse-btn"
-          :title="collapsed ? '展开记录栏' : '折叠记录栏'"
-          @click="collapsed = !collapsed"
-        >
-          {{ collapsed ? '+' : '−' }}
-        </button>
-      </section>
+      </aside>
 
       <!-- 下方两栏清单（方案 B：按项目分组 + 完整字段信息带 + 可展开送测明细） -->
       <div class="mb-body">
         <section class="panel card left">
           <div class="p-head">
             <span class="p-title link" data-testid="progress-title" @click="openSendPending">
-              进行中<span class="cnt">{{ store.panel.progress.length }}</span>
+              进行中<span class="cnt">{{ filteredProgress.length }}</span>
             </span>
             <span class="p-hint">拖到右侧可完成</span>
             <span class="tb-spacer"></span>
@@ -777,7 +1071,9 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="rec-list" data-testid="progress-list">
-            <div v-if="store.panel.progress.length === 0" class="rec-empty">暂无进行中记录</div>
+            <div v-if="filteredProgress.length === 0" class="rec-empty">
+              {{ hasFilter ? '没有符合筛选条件的进行中记录' : '暂无进行中记录' }}
+            </div>
             <section
               v-for="g in progressGroups"
               :key="'proj:' + g.project"
@@ -816,6 +1112,7 @@ onBeforeUnmount(() => {
                   :expanded="!!expandedDetails[r.id]"
                   :calendar-open="false"
                   :week="week"
+                  :fields="uiSettings.cardFields"
                   @edit="openEdit(r)"
                   @toggle-detail="toggleDetail(r.id)"
                   @toggle-calendar="toggleDoneCal(r)"
@@ -823,7 +1120,7 @@ onBeforeUnmount(() => {
                   @close-calendar="closeDoneCal"
                   @contextmenu.prevent="openRowCtx($event, r, false)"
                   @dragstart="onDragStart($event, r)"
-                  @dragend="dragOverDone = false"
+                  @dragend="onDragEnd"
                 />
               </div>
             </section>
@@ -839,7 +1136,7 @@ onBeforeUnmount(() => {
         >
           <div class="p-head">
             <span class="p-title green" data-testid="done-title">
-              已完成<span class="cnt green">{{ store.panel.done.length }}</span>
+              已完成<span class="cnt green">{{ filteredDone.length }}</span>
             </span>
             <span class="tb-spacer"></span>
             <button
@@ -866,8 +1163,16 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+          <div v-if="dragId || dragOverDone" class="drop-zone" :class="{ active: dragOverDone }" data-testid="drop-zone">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M7 2v7M4 6l3 3 3-3M2.5 11.5h9" />
+            </svg>
+            <span>松开鼠标，将「{{ dragRecordLabel }}」标记为已完成</span>
+          </div>
           <div class="rec-list" data-testid="done-list">
-            <div v-if="store.panel.done.length === 0" class="rec-empty">暂无已完成记录</div>
+            <div v-if="filteredDone.length === 0" class="rec-empty">
+              {{ hasFilter ? '没有符合筛选条件的已完成记录' : '暂无已完成记录' }}
+            </div>
             <section
               v-for="g in doneGroups"
               :key="'proj:' + g.project"
@@ -899,13 +1204,14 @@ onBeforeUnmount(() => {
               </button>
               <div class="rg-body">
                 <RecordRow
-                  v-for="r in g.records"
+                  v-for="r in shownDoneRecords(g)"
                   :key="r.id"
                   :record="r"
                   :done="true"
                   :expanded="!!expandedDetails[r.id]"
                   :calendar-open="doneCal?.id === r.id"
                   :week="week"
+                  :fields="uiSettings.cardFields"
                   @edit="openEdit(r)"
                   @toggle-detail="toggleDetail(r.id)"
                   @toggle-calendar="toggleDoneCal(r)"
@@ -913,6 +1219,15 @@ onBeforeUnmount(() => {
                   @close-calendar="closeDoneCal"
                   @contextmenu.prevent="openRowCtx($event, r, true)"
                 />
+                <button
+                  v-if="g.records.length > DONE_GROUP_LIMIT"
+                  type="button"
+                  class="rg-more"
+                  :data-testid="'done-more-' + g.project"
+                  @click.stop="toggleDoneExpand(g.project)"
+                >
+                  {{ expandedDone[g.project] ? '收起列表' : `展开其余 ${g.records.length - DONE_GROUP_LIMIT} 条` }}
+                </button>
               </div>
             </section>
           </div>
@@ -997,6 +1312,17 @@ onBeforeUnmount(() => {
           删除自定义项目 "{{ name }}"
         </div>
       </div>
+
+      <!-- 拖拽完成后撤销提示 -->
+      <div v-if="undoState" class="undo-toast" data-testid="undo-toast">
+        <span class="undo-dot"></span>
+        <span class="undo-text">{{ undoState.message }}</span>
+        <button type="button" class="undo-btn" data-testid="undo-done" @click="undoMoveDone">撤销</button>
+        <button type="button" class="undo-close" title="关闭" @click="clearUndo">×</button>
+      </div>
+
+      <!-- 抽屉关闭时，页面上轻提示 -->
+      <div v-if="hint && !drawerOpen" class="float-tip" data-testid="float-hint">{{ hint }}</div>
           </div>
         </section>
 
@@ -1010,6 +1336,9 @@ onBeforeUnmount(() => {
           @update:range="summaryRange = $event"
           @changed="onPageChanged"
         />
+
+        <!-- 页面 4：设置（方案 A+B 融合：分类 + 字段开关 + 实时预览） -->
+        <SettingsPage v-else-if="page === 'settings'" />
       </main>
     </div>
 
@@ -1086,65 +1415,361 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-/* ---------- 顶部录入卡 ---------- */
-.mb-top {
+/* ---------- 顶部筛选条（方案 2） ---------- */
+.filter-bar {
   flex: none;
-  position: relative;
-  padding: 9px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.mb-line {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 10px;
+  gap: 7px 8px;
+  padding: 8px 10px;
 }
-.mb-line1 {
-  padding-right: 26px;
+.filter-bar .sp {
+  flex: 1 1 auto;
+  min-width: 4px;
 }
-.mb-field {
+.fb-search {
+  flex: 1 1 240px;
+  min-width: 180px;
+  height: 30px;
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 0 8px 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: #fff;
+  color: var(--color-text-faint);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.fb-search:focus-within {
+  border-color: var(--color-accent);
+  box-shadow: var(--ring);
+}
+.fb-search svg {
+  flex: none;
+}
+.fb-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--color-text);
+}
+.fb-input::placeholder {
+  color: var(--color-text-placeholder);
+}
+.fb-clear {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  line-height: 1;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.fb-clear:hover {
+  background: var(--color-border-light);
+  color: var(--color-text);
+}
+.fb-kbd {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-light);
+  background: var(--color-surface-muted);
+  color: var(--color-text-faint);
+  font-family: inherit;
+  font-size: 9.5px;
+  line-height: 15px;
+}
+.filter-bar :deep(.el-select__wrapper) {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  box-shadow: 0 0 0 1px var(--color-border) inset;
+}
+.filter-bar :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px var(--color-accent) inset, var(--ring);
+}
+.fb-result {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-accent-deep);
+  white-space: nowrap;
+}
+.add-record-btn {
+  height: 30px;
+  padding: 0 14px;
+  font-size: 12px;
+  flex: none;
+}
+.quick-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 2px;
+}
+.qf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-light);
+  background: #fff;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.qf-chip:hover {
+  border-color: var(--color-accent-border);
+  color: var(--color-accent-deep);
+  background: var(--color-accent-soft-subtle);
+}
+.qf-chip.on {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-deep);
+  font-weight: 700;
+}
+.qf-chip.abnormal.on,
+.qf-chip.failed.on {
+  border-color: #f3c4c0;
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.qf-chip.pending.on,
+.qf-chip.manual.on {
+  border-color: #efd9a0;
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+.qf-count {
+  min-width: 16px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-surface-muted);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.qf-chip.on .qf-count {
+  background: rgba(255, 255, 255, 0.72);
+  color: inherit;
+}
+.qr-tip {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--color-text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 新增记录抽屉（方案 1） ---------- */
+.drawer-mask {
+  position: fixed;
+  top: 44px;
+  left: 0;
+  right: 0;
+  bottom: 26px;
+  z-index: 900;
+  background: rgba(24, 34, 48, 0.26);
+}
+.rec-drawer {
+  position: fixed;
+  top: 44px;
+  right: 0;
+  bottom: 26px;
+  z-index: 901;
+  width: min(480px, calc(100vw - 52px));
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-left: 1px solid var(--color-border-subtle);
+  box-shadow: -12px 0 34px rgba(31, 36, 48, 0.14);
+  animation: drawer-in 0.18s ease;
+}
+@keyframes drawer-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.dr-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--color-border-lighter);
+  background: #fbfcfe;
+}
+.dr-head-copy {
+  flex: 1;
   min-width: 0;
 }
-.mb-field > label,
-.mb-prog > label {
+.dr-head h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.3;
+  color: var(--color-text);
+}
+.dr-head p {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--color-text-faint);
+  line-height: 1.45;
+}
+.dr-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.dr-close:hover {
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+.dr-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dr-sec-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  margin-top: 2px;
+}
+.dr-sec-title::before {
+  content: '';
+  width: 3px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--color-accent);
+}
+.rec-drawer .mb-line {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.rec-drawer .mb-line1 {
+  padding-right: 0;
+}
+.rec-drawer .mb-field {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.rec-drawer .mb-field > label,
+.rec-drawer .mb-prog > label {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--color-text-muted);
   white-space: nowrap;
 }
-.mb-field .rec-input {
-  height: 27px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border-color: var(--color-border);
+.rec-drawer .mb-field > .rec-input {
+  width: 100% !important;
+  min-width: 0;
+  height: 29px;
   font-size: 12px;
 }
-.mb-field :deep(.el-select__wrapper) {
-  min-height: 27px;
-  height: 27px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  box-shadow: 0 0 0 1px var(--color-border) inset;
+.rec-drawer .mb-field > .mb-custom {
+  width: 96px !important;
 }
-.mb-field :deep(.el-select__wrapper.is-focused) {
-  box-shadow: 0 0 0 1px var(--color-accent) inset, var(--ring);
+.rec-drawer .mb-line1 .mb-field:last-child > .rec-input {
+  width: 118px !important;
 }
-.proj-wrap {
+.rec-drawer .mb-field .proj-wrap {
+  width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
 }
+.rec-drawer .mb-field :deep(.el-select) {
+  width: 100% !important;
+  min-width: 0;
+}
+.rec-drawer .mb-field :deep(.el-select__wrapper) {
+  min-height: 29px;
+  height: 29px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  box-shadow: 0 0 0 1px var(--color-border) inset;
+}
+.rec-drawer .mb-field :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px var(--color-accent) inset, var(--ring);
+}
+.rec-drawer .mb-prog {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--color-border-lighter);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+}
+.rec-drawer .mb-prog > label:first-child {
+  flex: 0 0 100%;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
 .ocr-btn {
-  width: 27px;
-  height: 27px;
+  width: 29px;
+  height: 29px;
   flex: none;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   border: 1px solid var(--color-accent-border);
   background: var(--color-accent-soft);
   color: var(--color-accent-deep);
@@ -1159,17 +1784,11 @@ onBeforeUnmount(() => {
 .ocr-btn:hover {
   background: #dde5f7;
 }
-.mb-prog {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 9px;
-}
 .labs-inline {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  padding-left: 2px;
 }
 .lab-chip {
   height: 22px;
@@ -1190,6 +1809,10 @@ onBeforeUnmount(() => {
 .date-anchor {
   position: relative;
   display: inline-flex;
+}
+.rec-drawer .date-pick {
+  height: 29px;
+  padding: 0 12px;
 }
 .report-date-btn {
   height: 23px;
@@ -1227,11 +1850,6 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-width: 0;
 }
-.mb-line2 .hint-inline {
-  flex: 1 1 40px;
-  min-width: 0;
-  text-align: right;
-}
 .hint-inline {
   font-size: 11.5px;
   color: var(--color-accent-deep);
@@ -1244,55 +1862,150 @@ onBeforeUnmount(() => {
 .hint-inline.show {
   opacity: 1;
 }
+.dr-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 16px 13px;
+  border-top: 1px solid var(--color-border-lighter);
+  background: #fbfcfe;
+}
+.dr-foot .hint-inline {
+  flex: 1 1 60px;
+  min-width: 0;
+  text-align: left;
+}
 .add-btn {
-  height: 28px;
-  min-height: 28px;
-  padding: 0 15px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 16px;
   border-radius: 999px;
   font-size: 12px;
   flex: none;
 }
-.collapse-btn {
-  position: absolute;
-  top: 8px;
-  right: 9px;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--color-text-faint);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.btn-spin {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  flex: none;
 }
-.collapse-btn:hover {
-  background: var(--color-surface-muted);
-  color: var(--color-text-secondary);
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
-.mb-top.collapsed .collapse-btn {
-  top: 50%;
-  transform: translateY(-50%);
+
+/* ---------- 浮动提示与拖拽撤销 ---------- */
+.float-tip {
+  position: fixed;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  z-index: 1100;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: var(--color-hud-bg);
+  color: var(--color-hud-fg);
+  font-size: 11.5px;
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+  max-width: calc(100vw - 40px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.mb-collapsed-bar {
+.undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 38px;
+  transform: translateX(-50%);
+  z-index: 1100;
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 28px;
-  padding-right: 30px;
-}
-.mb-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--color-text);
-}
-.mb-sub {
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 8px 10px 8px 12px;
+  border-radius: 10px;
+  background: var(--color-hud-bg);
+  color: var(--color-hud-fg);
+  box-shadow: var(--shadow-lg);
   font-size: 11.5px;
-  color: var(--color-text-faint);
+}
+.undo-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-success);
+  flex: none;
+}
+.undo-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.undo-btn {
+  flex: none;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.undo-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+.undo-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.undo-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.drop-zone {
+  flex: none;
+  margin: 0 8px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px dashed var(--color-accent-border);
+  background: var(--color-accent-soft-subtle);
+  color: var(--color-accent-deep);
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.drop-zone span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drop-zone.active {
+  background: var(--color-accent-soft);
+  border-style: solid;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px rgba(74, 105, 189, 0.12);
 }
 
 /* ---------- 双栏清单 ---------- */
@@ -1526,10 +2239,29 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .rg-body {
-  padding: 0 1px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
 }
 .rg.closed .rg-body {
   display: none;
+}
+.rg-more {
+  width: 100%;
+  height: 25px;
+  border: 1px dashed var(--color-accent-border);
+  border-radius: 7px;
+  background: var(--color-accent-soft-subtle);
+  color: var(--color-accent-deep);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rg-more:hover {
+  background: var(--color-accent-soft);
+  border-style: solid;
 }
 
 /* 窄窗（含侧栏后内容区不足）：左右面板上下堆叠，避免信息带被挤扁 */
@@ -1544,7 +2276,8 @@ onBeforeUnmount(() => {
   .panel.right {
     flex: 1 1 54%;
   }
-  .p-hint {
+  .p-hint,
+  .qr-tip {
     display: none;
   }
 }
@@ -1552,11 +2285,19 @@ onBeforeUnmount(() => {
   .main-area {
     padding: 8px 10px;
   }
+  .filter-bar {
+    padding: 7px 8px;
+  }
+  .rec-drawer {
+    width: calc(100vw - 12px);
+  }
+  .rec-drawer .mb-field {
+    grid-template-columns: 58px minmax(0, 1fr) auto;
+  }
 }
 @media (max-height: 640px) {
-  .mb-top {
-    padding: 7px 10px;
-    gap: 6px;
+  .filter-bar {
+    padding: 6px 8px;
   }
 }
 </style>

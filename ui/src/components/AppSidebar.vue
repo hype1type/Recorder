@@ -7,18 +7,35 @@
  */
 import type { AppPage } from '../ui/nav'
 
-defineProps<{
-  active: AppPage
-  mini: boolean
-  /** 进行中记录数（主界面角标） */
-  progressCount: number
-  /** 待完成送测项数（送测中角标） */
-  pendingCount: number
-}>()
+withDefaults(
+  defineProps<{
+    active: AppPage
+    mini: boolean
+    /** 进行中记录数（主界面角标） */
+    progressCount: number
+    /** 待完成送测项数（送测中角标） */
+    pendingCount: number
+    /** 最近项目（按记录日期倒序去重） */
+    recentProjects?: string[]
+    /** 当前主界面按项目筛选的值，用于高亮最近项目 */
+    activeProject?: string
+    /** 本地记录总数 */
+    recordCount?: number
+    /** 本地数据是否已加载就绪 */
+    dataReady?: boolean
+  }>(),
+  {
+    recentProjects: () => [],
+    activeProject: '',
+    recordCount: 0,
+    dataReady: false,
+  },
+)
 
 const emit = defineEmits<{
   (e: 'navigate', page: AppPage): void
   (e: 'toggle'): void
+  (e: 'open-project', project: string): void
 }>()
 </script>
 
@@ -96,7 +113,44 @@ const emit = defineEmits<{
       </button>
     </nav>
 
+    <div class="side-recent" data-testid="side-recent">
+      <div class="nav-cap">最近项目</div>
+      <div v-if="recentProjects.length === 0" class="recent-empty">暂无项目</div>
+      <button
+        v-for="p in recentProjects"
+        :key="p"
+        type="button"
+        class="recent-item"
+        :class="{ on: activeProject === p }"
+        :title="`在主界面筛选「${p}」`"
+        :data-testid="'recent-project-' + p"
+        @click="emit('open-project', p)"
+      >
+        <span class="recent-dot"></span>
+        <span class="recent-name">{{ p }}</span>
+      </button>
+    </div>
+
+    <div class="side-data" :title="`本地数据${dataReady ? '已就绪' : '加载中'}，共 ${recordCount} 条记录`" data-testid="side-data">
+      <span class="data-dot" :class="{ ok: dataReady }"></span>
+      <span class="data-text">{{ dataReady ? '本地数据已就绪' : '本地数据加载中' }} · {{ recordCount }} 条</span>
+    </div>
+
     <div class="side-foot">
+      <button
+        type="button"
+        class="side-settings"
+        :class="{ on: active === 'settings' }"
+        title="设置"
+        data-testid="nav-settings"
+        @click="emit('navigate', 'settings')"
+      >
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
+        </svg>
+        <span class="label">设置</span>
+      </button>
       <button
         type="button"
         class="side-collapse"
@@ -275,11 +329,153 @@ const emit = defineEmits<{
   color: var(--color-warning);
   box-shadow: inset 0 0 0 1px #f0e2bd;
 }
+.side-recent {
+  flex: none;
+  padding: 8px 9px 5px;
+  border-top: 1px solid var(--color-sidebar-sep);
+}
+.side-recent .nav-cap {
+  padding: 2px 8px 5px;
+}
+.recent-empty {
+  padding: 4px 9px 5px;
+  font-size: 11px;
+  color: var(--color-sidebar-muted);
+}
+.recent-item {
+  width: 100%;
+  height: 27px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-sidebar-fg);
+  font-family: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.recent-item:hover {
+  background: rgba(33, 47, 66, 0.055);
+  color: var(--color-sidebar-active-fg);
+}
+.recent-item.on {
+  background: var(--color-sidebar-active-bg);
+  color: var(--color-sidebar-active-fg);
+  font-weight: 700;
+}
+.recent-dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: #b8c2ce;
+}
+.recent-item.on .recent-dot {
+  background: var(--color-accent);
+}
+.recent-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-data {
+  flex: none;
+  margin: 0 9px 7px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border-lighter);
+  color: var(--color-sidebar-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.data-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-text-faint);
+}
+.data-dot.ok {
+  background: var(--color-success);
+  box-shadow: 0 0 0 2px rgba(47, 133, 90, 0.12);
+}
+.data-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .side-foot {
   flex: none;
   margin: 0 9px 9px;
   padding: 8px 0 0;
   border-top: 1px solid var(--color-sidebar-sep);
+}
+.side-settings {
+  position: relative;
+  width: 100%;
+  height: 32px;
+  margin-bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-sidebar-fg);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.side-settings:hover {
+  background: rgba(33, 47, 66, 0.055);
+  color: var(--color-sidebar-active-fg);
+}
+.side-settings.on {
+  background: var(--color-sidebar-active-bg);
+  color: var(--color-sidebar-active-fg);
+  font-weight: 700;
+}
+.side-settings.on::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 99px;
+  background: var(--color-accent);
+}
+.side-settings svg {
+  flex: none;
+  color: #8290a0;
+  transition: color 0.12s ease;
+}
+.side-settings:hover svg,
+.side-settings.on svg {
+  color: var(--color-accent-deep);
+}
+.side-settings .label {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .side-collapse {
   width: 100%;
@@ -340,12 +536,26 @@ const emit = defineEmits<{
 .sidebar.mini .nav-cap,
 .sidebar.mini .nav-label,
 .sidebar.mini .nav-count,
+.sidebar.mini .side-settings .label,
 .sidebar.mini .side-collapse .label,
 .sidebar.mini .side-collapse kbd {
   display: none;
 }
-.sidebar.mini .nav {
-  padding: 10px 6px 6px;
+.sidebar.mini .nav,
+.sidebar.mini .side-recent {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.sidebar.mini .side-recent {
+  display: none;
+}
+.sidebar.mini .side-data {
+  justify-content: center;
+  margin: 0 6px 6px;
+  padding: 7px 0;
+}
+.sidebar.mini .data-text {
+  display: none;
 }
 .sidebar.mini .nav-item {
   justify-content: center;
@@ -360,6 +570,7 @@ const emit = defineEmits<{
 .sidebar.mini .side-foot {
   margin: 0 6px 8px;
 }
+.sidebar.mini .side-settings,
 .sidebar.mini .side-collapse {
   justify-content: center;
   padding: 0;

@@ -17,12 +17,19 @@ import {
   formIsFilled,
   groupRecordsByProject,
   isProgressComplete,
+  hasAbnormalLab,
+  hasPendingLab,
   labDescription,
   labStatsOf,
   pendingLabsOf,
   pendingOverview,
+  progressBadgesOf,
   progressText,
+  recentProjectsOf,
   recordKeyOfForm,
+  recordMatchesFilter,
+  recordMatchesKeyword,
+  recordMatchesQuickFilter,
   replyContentOf,
   resolveProjectInfo,
   resultTag,
@@ -41,6 +48,15 @@ import type {
   RecordItem,
   SummaryGroup,
 } from '../src/api/types'
+import {
+  CARD_FIELD_GROUPS,
+  COMPACT_CARD_FIELDS,
+  DEFAULT_CARD_FIELDS,
+  RECORD_CARD_FIELDS,
+  countEnabledCardFields,
+  normalizeCardFields,
+  sameCardFields,
+} from '../src/ui/settings'
 
 const baseForm: FormInput = {
   project: 'P600',
@@ -370,5 +386,104 @@ describe('记录显示方案 B（项目分组 + 送测摘要 + 明细）', () =>
     expect(groups[1].failedCount).toBe(0)
     expect(groups[2].failedCount).toBe(1)
     expect(groupRecordsByProject([])).toEqual([])
+  })
+})
+describe('主界面筛选与状态徽章辅助', () => {
+  const makeRecord = (over: Partial<RecordItem> = {}): RecordItem => ({
+    project: 'NDE36',
+    part_no: 'PN-100',
+    sample_type: '内部',
+    test_name: '盐雾试验',
+    date: '2026-12-10',
+    project_no: 'P-001',
+    status: STATUS_ACTIVE,
+    photo: true,
+    send: true,
+    report: true,
+    lab_records: [],
+    id: 'rec-1',
+    category: CATEGORY_DONE,
+    display_name: 'NDE36 PN-100 盐雾试验',
+    ...over,
+  })
+
+  it('progressBadgesOf 返回带状态的文字', () => {
+    const badges = progressBadgesOf({ photo: true, send: false, report: false })
+    expect(badges.map((b) => b.text)).toEqual(['已拍照', '待送测', '待报告'])
+    expect(badges.map((b) => b.on)).toEqual([true, false, false])
+  })
+
+  it('recordMatchesKeyword 覆盖件号、项目号与送测信息', () => {
+    const r = makeRecord({
+      lab_records: [{ lab_name: '材料实验室', requirement: '盐雾 480h', date: '2026-12-11', time: '09:00' }],
+    })
+    expect(recordMatchesKeyword(r, 'pn-100')).toBe(true)
+    expect(recordMatchesKeyword(r, 'P-001')).toBe(true)
+    expect(recordMatchesKeyword(r, '480h')).toBe(true)
+    expect(recordMatchesKeyword(r, '不存在')).toBe(false)
+    expect(recordMatchesKeyword(r, '   ')).toBe(true)
+  })
+
+  it('recordMatchesQuickFilter 使用真实数据字段', () => {
+    const pending = makeRecord({ lab_records: [{ lab_name: 'A', requirement: '', date: '', time: '', done: false }] })
+    const abnormal = makeRecord({ lab_records: [{ lab_name: 'B', requirement: '', date: '', time: '', done: true, result: 'abnormal' }] })
+    expect(hasPendingLab(pending)).toBe(true)
+    expect(hasAbnormalLab(abnormal)).toBe(true)
+    expect(recordMatchesQuickFilter(pending, 'pending')).toBe(true)
+    expect(recordMatchesQuickFilter(pending, 'abnormal')).toBe(false)
+    expect(recordMatchesQuickFilter(abnormal, 'abnormal')).toBe(true)
+    expect(recordMatchesQuickFilter(makeRecord({ status: STATUS_FAILED }), 'failed')).toBe(true)
+    expect(recordMatchesQuickFilter(makeRecord({ manually_completed: true }), 'manual')).toBe(true)
+    expect(recordMatchesQuickFilter(makeRecord(), 'all')).toBe(true)
+  })
+
+  it('recordMatchesFilter 组合项目/状态/关键词/快捷筛选', () => {
+    const r = makeRecord({ status: STATUS_FAILED })
+    expect(recordMatchesFilter(r, { project: 'NDE36', status: STATUS_FAILED, keyword: '盐雾', quick: 'failed' })).toBe(true)
+    expect(recordMatchesFilter(r, { project: 'P600' })).toBe(false)
+    expect(recordMatchesFilter(r, { status: STATUS_ACTIVE })).toBe(false)
+  })
+
+  it('recentProjectsOf 按日期倒序去重并限制数量', () => {
+    const rows = [
+      makeRecord({ id: '1', project: 'A', date: '2026-12-01' }),
+      makeRecord({ id: '2', project: 'B', date: '2026-12-05' }),
+      makeRecord({ id: '3', project: 'A', date: '2026-12-08' }),
+      makeRecord({ id: '4', project: 'C', date: '2026-12-03' }),
+      makeRecord({ id: '5', project: 'D', date: '2026-12-02' }),
+      makeRecord({ id: '6', project: 'E', date: '2026-11-30' }),
+    ]
+    expect(recentProjectsOf(rows, 3)).toEqual(['A', 'B', 'C'])
+  })
+})
+
+describe('记录卡片显示设置', () => {
+  it('默认全部开启，精简模式关闭次要字段', () => {
+    expect(countEnabledCardFields(DEFAULT_CARD_FIELDS)).toBe(RECORD_CARD_FIELDS.length)
+    expect(COMPACT_CARD_FIELDS.sampleType).toBe(false)
+    expect(COMPACT_CARD_FIELDS.projectNo).toBe(false)
+    expect(COMPACT_CARD_FIELDS.detailToggle).toBe(false)
+    expect(COMPACT_CARD_FIELDS.date).toBe(true)
+    expect(countEnabledCardFields(COMPACT_CARD_FIELDS)).toBeLessThan(RECORD_CARD_FIELDS.length)
+  })
+
+  it('分组覆盖所有可配置字段且不重复', () => {
+    const keys = CARD_FIELD_GROUPS.flatMap((g) => g.fields.map((f) => f.key))
+    expect(new Set(keys).size).toBe(keys.length)
+    expect([...keys].sort()).toEqual([...RECORD_CARD_FIELDS].sort())
+  })
+
+  it('normalizeCardFields 对损坏输入回退默认，仅接受布尔值', () => {
+    expect(normalizeCardFields(null)).toEqual(DEFAULT_CARD_FIELDS)
+    expect(normalizeCardFields([])).toEqual(DEFAULT_CARD_FIELDS)
+    expect(normalizeCardFields({ report: false, manual: 'no', unknown: false })).toEqual({
+      ...DEFAULT_CARD_FIELDS,
+      report: false,
+    })
+  })
+
+  it('sameCardFields 比较完整字段表', () => {
+    expect(sameCardFields(DEFAULT_CARD_FIELDS, { ...DEFAULT_CARD_FIELDS })).toBe(true)
+    expect(sameCardFields(DEFAULT_CARD_FIELDS, COMPACT_CARD_FIELDS)).toBe(false)
   })
 })

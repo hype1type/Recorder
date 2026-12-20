@@ -7,10 +7,13 @@
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import { save } from '@tauri-apps/plugin-dialog'
 import type { RecordItem, SummaryView } from '../api/types'
 import { summaryQuery } from '../api/labs'
 import * as recApi from '../api/records'
 import { useAppStore } from '../stores/app'
+import { useUiSettingsStore } from '../stores/settings'
+import { todayStr } from '../ui/date'
 import {
   SUMMARY_RANGES,
   filterSummaryGroups,
@@ -27,6 +30,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useAppStore()
+const uiSettings = useUiSettingsStore()
 const week = computed(() => store.bootstrap?.week || ['日', '一', '二', '三', '四', '五', '六'])
 const view = ref<SummaryView | null>(null)
 const editRecord = ref<RecordItem | null>(null)
@@ -42,6 +46,10 @@ const days = computed(() => summaryDaysOfRange(props.range))
 const globalTotals = computed(() => summarizeSummaryGroups(view.value?.groups ?? []))
 const visibleGroups = computed(() => filterSummaryGroups(view.value?.groups ?? [], selectedProject.value))
 const totals = computed(() => summarizeSummaryGroups(visibleGroups.value))
+const visibleRecords = computed<RecordItem[]>(() =>
+  visibleGroups.value.flatMap((g) => [...g.doing, ...g.done].map((card) => card.record)),
+)
+const exporting = ref(false)
 const subText = computed(() => {
   const prefix = selectedProject.value ? `${selectedProject.value} · ` : '全部项目 · '
   return `${prefix}共 ${totals.value.total} 条记录`
@@ -100,6 +108,47 @@ function openEdit(record: RecordItem): void {
   editRecord.value = record
 }
 
+async function exportExcel(): Promise<void> {
+  if (exporting.value) return
+  const records = visibleRecords.value
+  if (!records.length) {
+    await ElMessageBox.alert('当前筛选条件下没有可导出的记录。', '导出提示', {
+      type: 'info',
+      confirmButtonText: '确定',
+    })
+    return
+  }
+  let outPath: string | null = null
+  try {
+    const chosen = await save({
+      title: '导出 Excel 表格',
+      defaultPath: `工作记录_${todayStr()}.xlsx`,
+      filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+    })
+    if (!chosen || Array.isArray(chosen)) return
+    outPath = chosen
+  } catch (e) {
+    await ElMessageBox.alert(String(e), '导出失败', { type: 'error', confirmButtonText: '确定' })
+    return
+  }
+  exporting.value = true
+  try {
+    const savedPath = await recApi.recordExportExcel(
+      records.map((r) => r.id),
+      outPath,
+    )
+    await ElMessageBox.alert(
+      `已导出 ${records.length} 条记录：\n${savedPath}\n\n工作簿包含「记录汇总」和「送测明细」两个工作表。`,
+      '导出成功',
+      { confirmButtonText: '确定' },
+    )
+  } catch (e) {
+    await ElMessageBox.alert(String(e), '导出失败', { type: 'error', confirmButtonText: '确定' })
+  } finally {
+    exporting.value = false
+  }
+}
+
 async function onSaved(): Promise<void> {
   editRecord.value = null
   await load()
@@ -126,6 +175,29 @@ async function onSilentSaved(): Promise<void> {
       <h1 class="page-title">全部记录统计</h1>
       <span class="page-sub" data-testid="sum-sub">{{ subText }}</span>
       <span class="sp"></span>
+      <button
+        type="button"
+        class="export-btn"
+        :disabled="exporting || visibleRecords.length === 0"
+        data-testid="sum-export-excel"
+        :title="selectedProject ? `导出「${selectedProject}」当前筛选结果` : '导出当前筛选结果'"
+        @click="exportExcel"
+      >
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M6 1.5v6.2M3.8 5.5 6 7.7l2.2-2.2M2 9.8h8" />
+        </svg>
+        {{ exporting ? '导出中…' : '导出 Excel' }}
+      </button>
       <div class="sum-head-seg" title="时间范围" data-testid="sum-range-seg">
         <button
           v-for="opt in SUMMARY_RANGES"
@@ -216,6 +288,7 @@ async function onSilentSaved(): Promise<void> {
                     :expanded="!!expandedDetails[card.record.id]"
                     :calendar-open="false"
                     :week="week"
+                    :fields="uiSettings.cardFields"
                     @edit="openEdit(card.record)"
                     @toggle-detail="toggleDetail(card.record.id)"
                   />
@@ -232,6 +305,7 @@ async function onSilentSaved(): Promise<void> {
                     :expanded="!!expandedDetails[card.record.id]"
                     :calendar-open="calendarOpenId === card.record.id"
                     :week="week"
+                    :fields="uiSettings.cardFields"
                     @edit="openEdit(card.record)"
                     @toggle-detail="toggleDetail(card.record.id)"
                     @toggle-calendar="toggleCalendar(card.record.id)"
@@ -263,6 +337,32 @@ async function onSilentSaved(): Promise<void> {
   border: 1px solid var(--color-border-subtle);
   border-radius: 12px;
   box-shadow: var(--shadow-sm);
+}
+.export-btn {
+  flex: none;
+  height: 25px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 7px;
+  border: 1px solid var(--color-accent-border);
+  background: #fff;
+  color: var(--color-accent-deep);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.export-btn:hover:not(:disabled) {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+.export-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .sum-head-seg {
   display: inline-flex;
@@ -529,10 +629,9 @@ async function onSilentSaved(): Promise<void> {
 /* 记录行直接复用主界面 RecordRow.vue（同一套字段 / 信息带 / 明细展开 / 完成日期日历），
    这里只负责把它包进项目分组卡片里的白色圆角列表容器。 */
 .g-rows {
-  border: 1px solid var(--color-border-lighter);
-  border-radius: 8px;
-  overflow: hidden;
-  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .sum-empty {
   padding: 48px 12px;

@@ -1,11 +1,13 @@
 //! 记录编辑 / 删除 / 拖拽完成 / 失效图片 / 导出。
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use base64::Engine;
 use serde::Deserialize;
 use tauri::State;
 
+use recorder_core::excel;
 use recorder_core::export::{self, ExportResult};
 use recorder_core::model::*;
 use recorder_core::ops;
@@ -123,6 +125,15 @@ pub fn record_move_to_done(state: State<'_, AppState>, id: String) -> Result<Rec
         .map_err(err_str)
 }
 
+/// 撤销拖拽完成：用拖拽前快照精确还原记录。
+#[tauri::command]
+pub fn record_restore(state: State<'_, AppState>, record: Record) -> Result<Record, String> {
+    state
+        .store
+        .update_memory(|m| ops::restore_record(m, &record))
+        .map_err(err_str)
+}
+
 /// 读取记录的失效图片，返回 `data:image/jpeg;base64,...`；无图返回 None。
 #[tauri::command]
 pub fn failure_image_get(
@@ -156,6 +167,36 @@ pub async fn record_export(
             .ok_or_else(|| format!("记录不存在：{}", id))?;
         export::export_record(Path::new(&base_dir), &rec)
             .map_err(|e| export::export_error_hint(&e.to_string()))
+    })
+    .await
+    .map_err(|e| format!("导出任务失败：{}", e))?
+}
+
+/// 导出指定记录为 Excel 工作簿（记录汇总 + 送测明细两个工作表）。
+/// `ids` 的顺序即导出顺序；后台重新读取 memory.json，确保导出的是最新数据。
+#[tauri::command]
+pub async fn record_export_excel(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    out_path: String,
+) -> Result<String, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mem = store.load_memory().map_err(err_str)?;
+        let by_id: HashMap<&str, &Record> =
+            mem.records.iter().map(|r| (r.id.as_str(), r)).collect();
+        let records: Vec<Record> = ids
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()).copied().cloned())
+            .collect();
+        let saved = excel::export_records_excel(Path::new(&out_path), &records)
+            .map_err(|e| export::export_error_hint(&e.to_string()))?;
+        let path_str = saved.to_string_lossy().to_string();
+        crate::logging::write_line(
+            "INFO",
+            &format!("record_export_excel count={} path={}", records.len(), path_str),
+        );
+        Ok(path_str)
     })
     .await
     .map_err(|e| format!("导出任务失败：{}", e))?

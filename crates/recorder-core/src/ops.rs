@@ -417,6 +417,18 @@ pub fn move_to_done(mem: &mut Memory, id: &str, today: &str) -> Result<Record, C
     Ok(rec.clone())
 }
 
+/// 撤销拖拽完成：用拖拽前的完整快照精确还原记录（不走 `update_record`，
+/// 避免对送测明细的 optional 字段做额外规范化）。
+pub fn restore_record(mem: &mut Memory, original: &Record) -> Result<Record, CoreError> {
+    let rec = mem
+        .records
+        .iter_mut()
+        .find(|r| r.id == original.id)
+        .ok_or_else(|| CoreError::NotFound(format!("记录不存在：{}", original.id)))?;
+    *rec = original.clone();
+    Ok(rec.clone())
+}
+
 /// 送测中窗口"已取回"勾选。
 pub fn set_retrieved(mem: &mut Memory, id: &str, lab_index: usize, retrieved: bool) -> Result<(), CoreError> {
     let rec = mem

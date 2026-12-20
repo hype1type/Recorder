@@ -642,6 +642,9 @@ button:not(:disabled):active {
   box-shadow: none;
   cursor: not-allowed;
 }
+.c-btn.loading:disabled {
+  opacity: 0.78;
+}
 .c-box {
   display: inline-block;
   width: 14px;

@@ -61,6 +61,101 @@ export function isProgressComplete(r: Pick<RecordItem, 'photo' | 'send' | 'repor
   return (r.photo && r.send && r.report) || (r.photo && r.report)
 }
 
+export interface ProgressBadge {
+  key: 'photo' | 'send' | 'report'
+  label: string
+  on: boolean
+  text: string
+}
+
+/** 主界面/统计页记录卡片的三步状态徽章（形状 + 文案双重编码）。 */
+export function progressBadgesOf(
+  r: Pick<RecordItem, 'photo' | 'send' | 'report'>,
+): ProgressBadge[] {
+  return [
+    { key: 'photo', label: '拍照', on: !!r.photo, text: r.photo ? '已拍照' : '待拍照' },
+    { key: 'send', label: '送测', on: !!r.send, text: r.send ? '已送测' : '待送测' },
+    { key: 'report', label: '报告', on: !!r.report, text: r.report ? '已报告' : '待报告' },
+  ]
+}
+
+export type QuickFilter = 'all' | 'pending' | 'abnormal' | 'failed' | 'manual'
+
+export interface RecordFilter {
+  keyword?: string
+  project?: string
+  status?: string
+  quick?: QuickFilter
+}
+
+/** 主界面全局搜索：匹配项目 / 件号 / 测试名 / 项目号 / 日期 / 失效说明 / 送测项。 */
+export function recordMatchesKeyword(record: RecordItem, keyword: string): boolean {
+  const q = keyword.trim().toLowerCase()
+  if (!q) return true
+  const parts: string[] = [
+    record.project,
+    record.part_no,
+    record.sample_type,
+    record.test_name,
+    record.display_name,
+    record.project_no,
+    record.date,
+    record.report_date || '',
+    record.failure_note || '',
+  ]
+  for (const l of record.lab_records || []) {
+    parts.push(l.lab_name || '', l.requirement || '', l.date || '', l.done_date || '', l.problem || '')
+  }
+  return parts.join(' ').toLowerCase().includes(q)
+}
+
+export function hasPendingLab(record: Pick<RecordItem, 'lab_records'>): boolean {
+  return (record.lab_records || []).some((l) => l.done !== true)
+}
+
+export function hasAbnormalLab(record: Pick<RecordItem, 'lab_records'>): boolean {
+  return (record.lab_records || []).some((l) => l.result === 'abnormal')
+}
+
+export function recordMatchesQuickFilter(
+  record: RecordItem,
+  quick: QuickFilter | undefined,
+): boolean {
+  switch (quick || 'all') {
+    case 'pending':
+      return hasPendingLab(record)
+    case 'abnormal':
+      return hasAbnormalLab(record)
+    case 'failed':
+      return record.status === STATUS_FAILED
+    case 'manual':
+      return !!record.manually_completed
+    default:
+      return true
+  }
+}
+
+export function recordMatchesFilter(record: RecordItem, filter: RecordFilter): boolean {
+  const project = (filter.project || '').trim()
+  if (project && (record.project || '').trim() !== project) return false
+  const status = (filter.status || '').trim()
+  if (status && (record.status || '').trim() !== status) return false
+  if (!recordMatchesKeyword(record, filter.keyword || '')) return false
+  return recordMatchesQuickFilter(record, filter.quick)
+}
+
+/** 侧边栏「最近项目」：按记录日期倒序去重，最多 limit 个。 */
+export function recentProjectsOf(records: RecordItem[], limit = 4): string[] {
+  const sorted = [...records].sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+  const out: string[] = []
+  for (const r of sorted) {
+    const p = (r.project || '').trim()
+    if (p && !out.includes(p)) out.push(p)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
 /** 样品类型标签样式键（内部 / 客户返回件 / VAVE）。 */
 export function sampleTypeClass(sample: string): 'ret' | 'vave' | 'int' {
   if (sample === '客户返回件') return 'ret'

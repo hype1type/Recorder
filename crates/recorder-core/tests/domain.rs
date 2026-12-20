@@ -350,6 +350,12 @@ fn move_to_done_and_report_date_and_delete() {
     assert_eq!(moved.category, CATEGORY_DONE);
     assert_eq!(moved.manually_completed, Some(true));
     assert_eq!(moved.report_date.as_deref(), Some("2026-02-02"));
+    let restored = store
+        .update_memory(|m| ops::restore_record(m, &rec))
+        .unwrap();
+    assert_eq!(restored, rec);
+    assert_eq!(restored.category, CATEGORY_DOING);
+    assert_eq!(restored.report_date, None);
     let updated = store
         .update_memory(|m| ops::set_report_date(m, &rec.id, "2026-02-03"))
         .unwrap();
