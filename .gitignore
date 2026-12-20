@@ -1,0 +1,15 @@
+/target
+**/node_modules
+/ui/dist
+*.log
+# 本地开发数据（scripts/run.ps1 首次运行会从 raw/memory.json 复制一份过去，不提交）
+/data/
+# 原始参考程序/真实数据（只读本地保留，不提交）
+/raw/
+# 设计文档与截图（本地保留，不提交）
+/docs/
+# 原型 Demo 与源码交付压缩包
+/ui-demos/
+/*.zip
+# Tauri 构建期生成的权限 schema
+/crates/recorder-tauri/gen/schemas

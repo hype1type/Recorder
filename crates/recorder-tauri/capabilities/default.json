@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口 + 汇总窗口(summary-*) + 送测中窗口(send-pending) + 截图窗口(snipper) 的默认能力：自绘标题栏需要的窗口控制（拖动 / 最小化 / 最大化 / 关闭 / 置顶）、外部打开、文件对话框、剪贴板。",
+  "windows": ["main", "summary-*", "send-pending", "snipper"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-unminimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-focus",
+    "core:webview:allow-internal-toggle-devtools",
+    "opener:default",
+    "dialog:default",
+    "clipboard-manager:default",
+    "clipboard-manager:allow-read-image",
+    "clipboard-manager:allow-write-image"
+  ]
+}

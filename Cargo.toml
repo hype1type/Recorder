@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/recorder-core", "crates/recorder-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["Recorder"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

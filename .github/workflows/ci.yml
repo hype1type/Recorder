@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # esbuild 的 postinstall 脚本在受限环境下可能被拦；平台二进制随包提供，直接跳过生命周期脚本
+      - name: Install frontend deps
+        working-directory: ui
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      # 统一交付门：分层守卫（core 不含 tauri / .vue 与非 api .ts 不含 invoke / commands 不直接写数据文件）
+      # + core 测试 + tauri 单测 + 前端 vitest + vue-tsc + vite build
+      - name: Pre-delivery check gate
+        run: ./scripts/check.ps1
+
+      # debug 构建必须带 custom-protocol，否则 exe 会按 devUrl 模式启动、白屏不报错
+      - name: Build debug exe (custom-protocol)
+        run: cargo build -p recorder-tauri --features custom-protocol

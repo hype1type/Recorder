@@ -1,0 +1,15 @@
+[package]
+name = "recorder-core"
+version.workspace = true
+edition.workspace = true
+description = "每日工作记录（Recorder）领域核心：数据模型、memory.json 存储、规则与导出。不依赖 Tauri/UI。"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", features = ["clock"] }
+zip = { version = "8", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"
+
+[dev-dependencies]
+tempfile = "3"
