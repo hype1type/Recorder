@@ -108,11 +108,13 @@ if ($over.Count -eq 0) {
     Write-Host "  超限请先拆再加功能。" -ForegroundColor Yellow
 }
 
-# ---------- 后端 ----------
+# ---------- 后端（纯领域层，不依赖前端） ----------
 Step 'core 测试' { cargo test -p recorder-core --quiet }
-Step 'tauri 单测' { cargo test -p recorder-tauri --lib --quiet }
 
 # ---------- 前端 ----------
+# 注意：必须先构建 ui/dist，再跑 tauri 单测/编译。
+# Tauri 的 build.rs 在编译期把 frontendDist 内嵌进产物；干净 checkout 下
+# 没有 ui/dist 时直接编译 recorder-tauri 会失败。
 $ui = Join-Path $root 'ui'
 Step '前端单测' {
     Push-Location $ui
@@ -129,6 +131,9 @@ Step '前端构建' {
     node ./node_modules/vite/bin/vite.js build
     Pop-Location
 }
+
+# ---------- 后端（Tauri 外壳，依赖 ui/dist） ----------
+Step 'tauri 单测' { cargo test -p recorder-tauri --lib --quiet }
 
 Write-Host ""
 Write-Host "===== 汇总 =====" -ForegroundColor Cyan
