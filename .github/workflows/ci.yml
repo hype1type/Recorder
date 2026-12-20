@@ -22,7 +22,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -34,7 +34,7 @@ jobs:
           key: ${{ runner.os }}-cargo-release-${{ hashFiles('Cargo.lock') }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -54,7 +54,7 @@ jobs:
 
       # 所有分支/PR 都可从 Actions 页面下载编译好的 Windows release exe
       - name: Upload release exe artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Recorder-windows-x64
           path: target/release/recorder-tauri.exe
@@ -63,7 +63,7 @@ jobs:
       # 推送 v* tag 时，自动创建 GitHub Release 并附上 exe
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: target/release/recorder-tauri.exe
           generate_release_notes: true
